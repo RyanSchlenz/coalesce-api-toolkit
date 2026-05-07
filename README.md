@@ -1,6 +1,3 @@
-# coalesce-api-toolkit
-Python toolkit and reference documentation for the Coalesce REST API. Covers official endpoints, undocumented behaviors, token scoping, pagination, and patterns for extraction, lineage analysis, and node migration.
-
 # Coalesce Transform API -- Complete Reference & Toolkit
 
 A practitioner's reference for the Coalesce REST API. Covers every official endpoint, undocumented endpoints discovered through testing, example response objects, a Python client with retry/pagination, and ready-to-run scripts. Written so that someone who has never touched the Coalesce API can extract node metadata, run jobs, analyze join conditions, trace lineage through any pipeline architecture, and migrate subgraphs between workspaces.
