@@ -4,6 +4,14 @@ A practitioner's reference for the Coalesce REST API. Covers every official endp
 
 Official docs: https://docs.coalesce.io/docs/api
 
+**Machine-readable specs** -- the authoritative request/response schemas, more precise than the Postman collection:
+
+- REST API OpenAPI: https://docs.coalesce.io/api/coalesce-api.json
+- Scheduler / Runs OpenAPI: https://docs.coalesce.io/api/bundled/bundled-jobs.json
+- Hydrated metadata schemas: https://docs.coalesce.io/api/hydrated_metadata.json
+- Catalog GraphQL SDL: https://docs.coalesce.io/graphql/public-schema.graphql
+- Index of all of the above plus per-operation pages: https://docs.coalesce.io/llms-api.txt
+
 ---
 
 ## Table of Contents
@@ -69,6 +77,7 @@ Your base URL depends on which Coalesce deployment your organization uses. This 
 | Australia | australia-southeast1 | `https://app.australia-southeast1.gcp.coalescesoftware.io` |
 | Canada | northamerica-northeast1 | `https://app.northamerica-northeast1.gcp.coalescesoftware.io` |
 | Europe | eu-west-2 | `https://app.eu-west-2.aws.coalescesoftware.io` |
+| Europe | eu-central-1 (AWS Frankfurt) | `https://app.eu-central-1.aws.coalescesoftware.io` |
 | Europe | europe-west-3 | `https://app.eu.coalescesoftware.io` |
 | Europe | europe-west-1 | `https://app.europe-west1.gcp.coalescesoftware.io` |
 | US | us-east-1 | `https://app.us-east-1.aws.coalescesoftware.io` |
@@ -78,6 +87,7 @@ Your base URL depends on which Coalesce deployment your organization uses. This 
 | US | eastus2 (Azure) | `https://app.eastus2.azure.coalescesoftware.io` |
 | US | westus2 (Azure) | `https://app.westus2.azure.coalescesoftware.io` |
 | US | southcentralus (Azure) | `https://app.southcentralus.azure.coalescesoftware.io` |
+| US | us-east4 (GCP Virginia) | `https://app.us-east4.gcp.coalescesoftware.io` |
 | US | us-central1 (Primary) | `https://app.coalescesoftware.io` |
 
 **SSO example:** If your company subdomain is "yourcompany" on Europe primary, use `https://yourcompany.app.eu.coalescesoftware.io`.
@@ -90,16 +100,16 @@ Coalesce uses cursor-based pagination on list endpoints. The key parameters:
 
 | Parameter | Type | Description |
 |---|---|---|
-| `limit` | int | Max items per page. Default varies by endpoint. Use 500 for bulk extraction. |
-| `orderBy` | string | Sort field. Required when using `startingFrom`. Common values: `id`, `runStartTime`. |
-| `orderByDirection` | string | `asc` or `desc`. Default varies by endpoint. |
+| `limit` | int | Max items per page. 1-500 on environments/nodes (default 100), 0-1000 on `/runs` (default 25), default 50 on `/users`. Use 500 for bulk extraction. |
+| `orderBy` | string | Sort field. Required when using `startingFrom`. Only `id` is accepted everywhere except `/runs`, which also allows `runStartTime` and `runEndTime`. |
+| `orderByDirection` | string | `asc` or `desc`. `/runs` only. Default `desc`. |
 | `startingFrom` | string | Opaque cursor from the `next` field of the previous response. |
-| `detail` | boolean | Some endpoints support `?detail=true` for expanded response objects. |
+| `detail` | boolean | Supported on `/environments`, all four node GETs, and `/runs`. Expands to the full response objects. |
 
 **Pagination flow:**
 
 1. Make initial request with `limit` and `orderBy`.
-2. Response includes a `next` field (base64 encoded cursor) and a `total` count.
+2. Response includes a `next` cursor. Treat it as opaque and pass it back verbatim -- its type varies by endpoint (string on nodes, number on environments). Some endpoints also return `total`; `/runs` does not.
 3. Pass `next` as `startingFrom` in the next request. Keep the same `orderBy`.
 4. When `next` is `null`, you have reached the end.
 
@@ -121,7 +131,7 @@ json
 - `GET /api/v1/environments/{environmentID}/nodes`
 - `GET /api/v1/workspaces/{workspaceID}/nodes`
 - `GET /api/v1/runs`
-- `GET /api/v1/runs/{runID}`
+- `GET /api/v1/users`
 
 ---
 
@@ -133,8 +143,11 @@ json
 |---|---|---|---|
 | GET | `/api/v1/environments` | List all environments (paginated) | 200 |
 | GET | `/api/v1/environments/{environmentID}` | Get a single environment | 200 |
+| POST | `/api/v1/environments` | Create environment | 201 |
+| PATCH | `/api/v1/environments/{environmentID}` | Update environment | 200 |
+| DELETE | `/api/v1/environments/{environmentID}` | Delete environment | 204 |
 
-**List Environments** supports `?detail=false` (default) for a lightweight response or `?detail=true` for full metadata.
+**List Environments** supports `?detail=false` (default) for a lightweight response or `?detail=true` for full metadata, and `?project={projectID}` to filter to one project's environments.
 
 **Environment object:**
 
@@ -187,7 +200,9 @@ Workspace-scoped endpoints return the full build-time metadata including column 
 | GET | `/api/v1/workspaces/{wsID}/nodes/{nodeID}` | Get full node metadata | 200 |
 | POST | `/api/v1/workspaces/{wsID}/nodes` | Create a new node | 201 |
 | PUT | `/api/v1/workspaces/{wsID}/nodes/{nodeID}` | Replace entire node (all fields required) | 200 |
-| DELETE | `/api/v1/workspaces/{wsID}/nodes/{nodeID}` | Delete a node | 200 |
+| DELETE | `/api/v1/workspaces/{wsID}/nodes/{nodeID}` | Delete a node | 204 |
+
+All four node GETs (environment and workspace, list and single) support `?detail=true` for full node detail and `?skipParsing=true` to skip parsing node transforms for a much faster response. The two combine: `detail=true&skipParsing=true` returns full detail minus parsed transform data. `skipParsing` is the spec-sanctioned fix for the 504s described in Section 12.
 
 **GET /workspaces/{wsID}/nodes/{nodeID}** -- Full workspace node object:
 
@@ -242,9 +257,22 @@ These are read-only endpoints for querying run history and results.
 
 | Method | Endpoint | Description | Success Code |
 |---|---|---|---|
-| GET | `/api/v1/runs` | List runs (paginated, supports `orderBy=runStartTime`) | 200 |
-| GET | `/api/v1/runs/{runID}` | Get a single run | 200 |
+| GET | `/api/v1/runs` | List runs (paginated) | 200 |
+| GET | `/api/v1/runs/{runID}` | Get a single run (always full detail) | 200 |
 | GET | `/api/v1/runs/{runID}/results` | List run results (node-level outcomes) | 200 |
+
+**Query parameters on List Runs** -- these replace client-side filtering when monitoring one environment or hunting failed runs:
+
+| Parameter | Description |
+|---|---|
+| `environmentID` | Filter to one or more environments (up to 10 per request) |
+| `projectID` | Filter to one or more projects |
+| `runType` | `deploy` or `refresh` (up to 10 values) |
+| `runStatus` | `canceled`, `completed`, `failed`, `initializing`, `rendering`, `running`, `waitingToRun` (up to 10 values) |
+| `detail` | `true` returns full RunInfo objects instead of RunSummary (see Section 5) |
+| `orderBy` | `id` (default), `runStartTime`, or `runEndTime` |
+| `orderByDirection` | `asc` or `desc` (default `desc`) |
+| `limit` | 0-1000, default 25 |
 
 **Useful query:** Get most recent runs sorted newest first:
 
@@ -260,25 +288,55 @@ These endpoints trigger and control job execution. They use the `/scheduler/` pa
 |---|---|---|---|
 | POST | `/scheduler/startRun` | Start a new run | 200 |
 | GET | `/scheduler/runStatus` | Check status of a specific run | 200 |
-| POST | `/scheduler/retryRun` | Retry a failed run | 200 |
-| POST | `/scheduler/cancelRun` | Stop an active run | 200 |
+| POST | `/scheduler/rerun` | Retry a failed run (re-runs failed nodes only) | 200 |
+| POST | `/scheduler/cancelRun` | Stop an active run | 204 |
 
-**Start a Run** requires a JSON body with the environment ID and run parameters (node selectors, refresh type, etc.). Check the Coalesce docs for the full request body schema as it varies by deployment version.
+**Start a Run** -- full body schema (from bundled-jobs.json; only `runDetails.environmentID` and `userCredentials` are required):
 
-**Check Run Status** takes a `runCounter` query parameter returned from the startRun response.
+json
+{
+  "runDetails": {
+    "environmentID": "39",
+    "jobID": "12",
+    "includeNodesSelector": "",
+    "excludeNodesSelector": "",
+    "parallelism": 16,
+    "forceIgnoreWorkspaceStatus": false
+  },
+  "userCredentials": { "snowflakeAuthType": "OAuth" },
+  "parameters": {}
+}
+
+
+`jobID` runs a saved Job; the selectors are for ad-hoc runs. `userCredentials` is required and is oneOf Snowflake Basic / KeyPair / OAuth or Databricks Token / OAuth M2M -- the OAuth one-liner above is the shortcut form. The optional `parameters` object fully REPLACES environment defaults; it is not merged. Response: `{"runCounter": <int>}` -- that integer is the same run ID used everywhere else in the API. `/scheduler/rerun` takes `{"runDetails": {"runID": <failed run>}, "userCredentials": {...}}`.
+
+**Check Run Status** takes a `runCounter` query parameter returned from the startRun response. Response shape:
+
+json
+{
+  "runStatus": "running",
+  "runType": "refresh",
+  "runLink": "https://app.coalescesoftware.io/runs/1",
+  "hasTestFailures": true
+}
+
+
+Terminal states for polling loops: `completed`, `failed`, `canceled`. `runLink` is a ready-made deep link into the Coalesce UI. `hasTestFailures` only appears when true (see Section 12).
 
 ### 4.6 User Management
 
 | Method | Endpoint | Description | Success Code |
 |---|---|---|---|
-| GET | `/api/v1/users` | List all organization users | 200 |
-| GET | `/api/v1/users/{userID}/roles` | Get a single user's roles | 200 |
-| GET | `/api/v1/users/roles` | List all user roles in organization | 200 |
-| PUT | `/api/v1/users/{userID}/roles/org` | Set user's organization role | 200 |
-| PUT | `/api/v1/users/{userID}/roles/projects/{projectID}` | Set user's project role | 200 |
-| DELETE | `/api/v1/users/{userID}/roles/projects/{projectID}` | Delete user's project roles | 200 |
-| PUT | `/api/v1/users/{userID}/roles/environments/{envID}` | Set user's environment role | 200 |
-| DELETE | `/api/v1/users/{userID}/roles/environments/{envID}` | Delete environment user roles | 200 |
+| GET | `/api/v1/users` | List all organization users (paginated, default limit 50) | 200 |
+| GET | `/api/v2/userRoles` | List all user roles (filters: `?projectID=`, `?environmentID=`) | 200 |
+| GET | `/api/v2/userRoles/{userID}` | Get a single user's role | 200 |
+| PUT | `/api/v2/userRoles/{userID}/organizationRole` | Set user's organization role | 200 |
+| PUT | `/api/v2/userRoles/{userID}/projects/{projectID}` | Set user's project role | 200 |
+| DELETE | `/api/v2/userRoles/{userID}/projects/{projectID}` | Delete user's project roles | 204 |
+| PUT | `/api/v2/userRoles/{userID}/environments/{environmentID}` | Set user's environment role | 200 |
+| DELETE | `/api/v2/userRoles/{userID}/environments/{environmentID}` | Delete environment user roles | 204 |
+
+Role endpoints live under `/api/v2/userRoles` -- the `/api/v1/users/.../roles` paths do not exist in the current spec. Only the user list itself is still v1.
 
 ### 4.7 Git Accounts
 
@@ -287,8 +345,17 @@ These endpoints trigger and control job execution. They use the `/scheduler/` pa
 | GET | `/api/v1/gitAccounts` | List org Git accounts | 200 |
 | GET | `/api/v1/gitAccounts/{accountID}` | Get a Git account | 200 |
 | POST | `/api/v1/gitAccounts` | Create Git account | 201 |
-| PUT | `/api/v1/gitAccounts/{accountID}` | Update a Git account | 200 |
-| DELETE | `/api/v1/gitAccounts/{accountID}` | Delete Git account | 200 |
+| PATCH | `/api/v1/gitAccounts/{accountID}` | Update a Git account | 200 |
+| DELETE | `/api/v1/gitAccounts/{accountID}` | Delete Git account | 204 |
+
+**Project Git Accounts** -- per-user Git credentials scoped to a project:
+
+| Method | Endpoint | Description | Success Code |
+|---|---|---|---|
+| GET | `/api/v1/projects/{projectID}/gitAccounts` | List project Git accounts | 200 |
+| GET | `/api/v1/projects/{projectID}/gitAccounts/{userID}` | Get project Git account | 200 |
+| PUT | `/api/v1/projects/{projectID}/gitAccounts/{userID}` | Set project Git account | 204 |
+| DELETE | `/api/v1/projects/{projectID}/gitAccounts/{userID}` | Remove project Git account | 204 |
 
 ### 4.8 Projects
 
@@ -297,8 +364,10 @@ These endpoints trigger and control job execution. They use the `/scheduler/` pa
 | GET | `/api/v1/projects` | List projects in organization | 200 |
 | GET | `/api/v1/projects/{projectID}` | Get a project | 200 |
 | POST | `/api/v1/projects` | Create project | 201 |
-| PUT | `/api/v1/projects/{projectID}` | Update a project | 200 |
-| DELETE | `/api/v1/projects/{projectID}` | Delete project | 200 |
+| PATCH | `/api/v1/projects/{projectID}` | Update a project | 200 |
+| DELETE | `/api/v1/projects/{projectID}` | Delete project | 204 |
+
+**List Projects** takes `?includeWorkspaces=true` (nests a `workspaces[]` array with each workspace's `id`, `name`, and `status`) and `?includeJobs=true` (nests `jobs[]` -- see the Job object in Section 5). This is the API's only workspace and Job discovery mechanism: there is no `/workspaces` or `/jobs` list endpoint (see Sections 8 and 12).
 
 ### HTTP Response Codes (All Endpoints)
 
@@ -306,6 +375,7 @@ These endpoints trigger and control job execution. They use the `/scheduler/` pa
 |---|---|
 | 200 | Success |
 | 201 | Created (POST endpoints) |
+| 204 | Success, no body (DELETEs, cancelRun, Set Project Git Account) |
 | 400 | Invalid request |
 | 401 | Unauthorized -- token missing or invalid |
 | 403 | Forbidden -- token lacks required scope |
@@ -439,6 +509,71 @@ json
 
 When `isMultisource: true`, the `sourceMapping` array contains multiple entries, each with its own join condition and dependency set. Each entry has a `source_index` starting from 0.
 
+### Run Object -- Summary (Default)
+
+Returned by `GET /api/v1/runs` with `detail` omitted or false.
+
+json
+{
+  "id": 4213,
+  "runType": "refresh",
+  "runStatus": "completed",
+  "environmentID": "39",
+  "runStartTime": "2026-07-23T06:00:11.000Z",
+  "runEndTime": "2026-07-23T06:07:03.000Z",
+  "reRunID": "4198",
+  "runFailureReason": "",
+  "hasTestFailures": true
+}
+
+
+Enums: `runType` is `deploy` | `refresh`; `runStatus` is `canceled` | `completed` | `failed` | `initializing` | `rendering` | `running` | `waitingToRun`. There is no duration field -- compute it from `runStartTime`/`runEndTime` (a still-running job has no end time yet). `hasTestFailures` appears only when true (see Section 12). The summary object carries no job reference and no name.
+
+### Run Object -- Full Detail (RunInfo)
+
+Returned by `GET /api/v1/runs/{runID}` always, and by `GET /api/v1/runs?detail=true`. Adds `runDetails`, whose shape depends on `runType`. Refresh run:
+
+json
+{
+  "id": 4213,
+  "runType": "refresh",
+  "runStatus": "completed",
+  "runStartTime": "2026-07-23T06:00:11.000Z",
+  "runEndTime": "2026-07-23T06:07:03.000Z",
+  "runDetails": {
+    "environmentID": "39",
+    "jobID": 12,
+    "refreshDescription": "Nightly Vault Load",
+    "includeNodesSelector": "",
+    "excludeNodesSelector": "",
+    "parallelism": 16,
+    "nodesInRun": 148
+  },
+  "runTimeParameters": {},
+  "userID": "user-uuid",
+  "version": 3
+}
+
+
+`refreshDescription` IS the Job name, despite what the field is called. It is the only place a run's human-readable name appears. Ad-hoc runs (started with selectors and no `jobID`) may carry neither `jobID` nor `refreshDescription`, so display code needs a fallback. A deploy run's `runDetails` has no job reference at all -- it carries `deployCommit` and `deployCommitMessage` instead; use the commit message as the display label. Also note: on full-detail objects the environment ID lives INSIDE `runDetails`; top-level `environmentID` is a summary-object field.
+
+### Job Object
+
+Jobs are nested resources -- there is no `/jobs` endpoint. Fetch them via `GET /api/v1/projects?includeWorkspaces=true&includeJobs=true`; they appear at `project.jobs[]` and `project.workspaces[].jobs[]`.
+
+json
+{
+  "id": "12",
+  "name": "Nightly Vault Load",
+  "includeSelector": "example-selector",
+  "excludeSelector": "",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}
+
+
+Join key warning: `Job.id` is a string but `RefreshRunDetails.jobID` is an integer. Normalize with `str()` before joining (see Section 12).
+
 ### Subgraph Object (Undocumented)
 
 json
@@ -458,7 +593,7 @@ The `steps` array contains node IDs that belong to the subgraph. These can be fe
 
 ## 6. Discovered / Undocumented Endpoints
 
-These endpoints are not in Coalesce's official API documentation but were discovered through testing and confirmed functional. They may change or break without notice.
+These endpoints are not in Coalesce's official API documentation but were discovered through testing and confirmed functional. They may change or break without notice. Re-verified against the official OpenAPI specs in July 2026: still undocumented -- the only official mention of subgraphs is as a `WriteInfo.entityType` enum value inside run details, which corroborates the entity without documenting any endpoint.
 
 ### Workspace Subgraphs
 
@@ -505,7 +640,7 @@ These endpoints were tested and confirmed to NOT work. Some are logical guesses 
 
 | Method | Endpoint | Response | Notes |
 |---|---|---|---|
-| GET | `/api/v1/workspaces` | 404 | No workspace list/discovery endpoint exists anywhere in the API. You must know your workspace ID from the Coalesce UI. |
+| GET | `/api/v1/workspaces` | 404 | No dedicated workspace list endpoint exists -- but workspaces ARE discoverable via `GET /api/v1/projects?includeWorkspaces=true`, which nests a `workspaces[]` array (id, name, status) in each project. |
 | GET | `/api/v1/orgs/workspaces` | 404 | Not a valid path. |
 | GET | `/scheduler/workspaces` | 404 | Not a valid path. |
 | GET | `/api/v1/workspaces/{id}/subgraphs` | 405 | GET not allowed. Individual subgraph fetch works (see Section 6). |
@@ -1538,7 +1673,7 @@ These were learned the hard way running this client against large production env
 
 **3. Environment nodes != workspace nodes.** Environment endpoints return deployed-state metadata (name, database, schema, node type). Workspace endpoints return build-time metadata (columns, joins, source mappings, transforms). If you need join conditions or column lineage, you need workspace-scoped access.
 
-**4. No workspace list endpoint exists.** You cannot discover workspace IDs via the API. You must get them from the Coalesce UI URL, from someone who knows them, or from environment responses that reference workspaces.
+**4. There is no dedicated workspace list endpoint -- but discovery works through projects.** `GET /api/v1/workspaces` is a 404. The working path is `GET /api/v1/projects?includeWorkspaces=true`, which nests a `workspaces[]` array (id, name, status) in every project. Add `includeJobs=true` and you get each workspace's Job definitions too -- the only way to list Jobs via the API.
 
 **5. Subgraph list endpoint doesn't work.** `GET /api/v1/workspaces/{id}/subgraphs` returns 405. Individual fetch works but you need to know the ID. Brute-force iterate numeric IDs starting from 1 and catch 404s. Stop after 20 consecutive misses.
 
@@ -1551,6 +1686,14 @@ These were learned the hard way running this client against large production env
 **9. RAWVAULT dedup is invisible in join metadata (Data Vault implementations).** If you scan RAWVAULT join conditions looking for ROW_NUMBER or QUALIFY patterns, you won't find them. Coalesce's built-in Hub, Link, and Satellite node type templates handle dedup internally through their template logic, not through user-configurable join metadata. Dedup patterns in join conditions appear primarily in BIZVIEWS-layer nodes (Dimension and Fact nodes).
 
 **10. Pagination cursors are opaque.** The `next` field is a base64-encoded cursor. Don't try to decode or construct them. Just pass them back as `startingFrom` verbatim.
+
+**11. ID types are inconsistent across the API.** A run's `id` is an integer, but `reRunID` is a string. `RefreshRunDetails.jobID` is an integer, but `Job.id` (from `/projects`) is a string. Never assume a numeric-looking ID field is a number -- `str()`-normalize both sides before joining runs to Jobs.
+
+**12. `hasTestFailures` is omitted, not false.** When all tests pass, the field simply isn't present in the response. Use `run.get("hasTestFailures", False)`, never `run["hasTestFailures"]`, and don't read its absence as "tests didn't run."
+
+**13. The spec contradicts itself on `/runs` orderBy.** The request-parameter enum allows `id`, `runStartTime`, and `runEndTime`; the response schema claims "Only `id` allowed." Trust the parameter enum -- `orderBy=runStartTime` works against live deployments.
+
+**14. Corporate TLS interception breaks Python clients.** On networks with HTTPS-inspection proxies (Zscaler, Netskope, etc.), every call fails with `CERTIFICATE_VERIFY_FAILED: self-signed certificate in certificate chain` -- the proxy re-signs traffic with a company root CA that Python's bundled CA list has never heard of. Don't disable verification. Install `truststore` and call `truststore.inject_into_ssl()` at startup so Python trusts the OS certificate store, which already contains the corporate root.
 
 ---
 
@@ -1625,7 +1768,7 @@ python
 runs = client.get_runs(limit=10)
 if runs and "data" in runs:
     for run in runs["data"]:
-        print(f"Run {run['id']}: {run.get('status')} at {run.get('runStartTime')}")
+        print(f"Run {run['id']}: {run['runStatus']} at {run.get('runStartTime')}")
 
 
 ---
